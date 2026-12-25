@@ -1,0 +1,62 @@
+name: Publish Ritm for macOS
+
+on:
+  push:
+    branches: ['publish/dmg-v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-releases
+  queue: max
+
+jobs:
+  release:
+    if: github.repository == 'teplov/rhythm-pages' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^publish/dmg-(v[0-9]+\.[0-9]+\.[0-9]+)-[0-9a-f]{12}$ ]]
+          tag=${BASH_REMATCH[1]}
+          image="Ritm-${tag#v}-universal.dmg"
+          [[ -f "$image" && ! -L "$image" && -f "$image.sha256" && ! -L "$image.sha256" ]]
+          [[ "$(sha256sum "$image")" == "$(cat "$image.sha256")" ]]
+          [[ "$(git ls-files | wc -l)" -eq 3 ]]
+          printf 'TAG=%s\nIMAGE=%s\n' "$tag" "$image" >> "$GITHUB_ENV"
+      - name: Create the release and verify both attachments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          if ! gh release view "$TAG" --repo "$repo" >/dev/null 2>&1; then
+            target=$(gh api "repos/$repo/commits/main" --jq .sha)
+            cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          **macOS 14 или новее · Apple Silicon и Intel**
+
+          Скачайте DMG в разделе Assets, откройте образ и перетащите «Ритм» в «Программы».
+
+          Сборка подписана локально (ad hoc), без Developer ID и нотариального заверения Apple. macOS может предупредить о неизвестном разработчике или заблокировать запуск.
+
+          Для проверки загрузки приложен файл с контрольной суммой SHA-256.
+
+          [Открыть веб-версию](https://teplov.github.io/rhythm-pages/)
+          NOTES
+            gh release create "$TAG" "$IMAGE" "$IMAGE.sha256" --repo "$repo" \
+              --target "$target" --title "Ritm ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          [[ "$(gh release view "$TAG" --repo "$repo" --json isDraft --jq .isDraft)" == false ]]
+          gh release download "$TAG" --repo "$repo" --dir "$RUNNER_TEMP/check" \
+            --pattern "$IMAGE" --pattern "$IMAGE.sha256"
+          cmp "$IMAGE" "$RUNNER_TEMP/check/$IMAGE"
+          cmp "$IMAGE.sha256" "$RUNNER_TEMP/check/$IMAGE.sha256"
+          echo "https://github.com/$repo/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
